@@ -47,10 +47,6 @@ MOCK
 cat > "$work/curl" <<'MOCK'
 #!/bin/zsh -f
 case ${@[-1]} in
-    https://api.github.com/repos/rxhanson/Rectangle/releases/latest)
-        [[ ${MOCK_LATEST:-} != offline ]] || exit 6
-        printf '{"tag_name":"%s"}\n' "${MOCK_LATEST:-v1.24}"
-        exit 0 ;;
     https://api.github.com/repos/Installomator/Installomator/releases/latest)
         cp "$MOCK_ENGINE_RELEASE" "${argv[$(( argv[(i)--output] + 1 ))]}"
         exit $? ;;
@@ -113,6 +109,8 @@ sed -e "s|/usr/bin/sudo|$work/sudo|g" -e "s|/usr/bin/curl|$work/curl|g" \
     -e "s|/usr/local/Installomator/Installomator.sh|$work/missing|g" "$source_dir/bin/io" > "$io"
 chmod +x "$io"
 check 0 'Usage:' "$io" --help
+[[ $output != *outdated* && $output == *reinstall* ]] || fail 'command help contains stale entries'
+check 2 'has been removed' "$io" outdated
 check 2 'requires one' "$io" add
 check 2 'Invalid' "$io" install 'brave;id'
 check 2 'reserved' "$io" install valuesfromarguments
@@ -158,18 +156,44 @@ cat > "$fixture_plist" <<'PLIST'
 PLIST
 check 0 '1.23' "$io" list --installed
 [[ $output == *'brave'*'Installed'*'1.23'*'current'*'Not found'* ]] || fail 'local bundle inventory'
-mkdir -p "$HOME/Applications/Fixture Rectangle.app/Contents"
-cp "$fixture_plist" "$HOME/Applications/Fixture Rectangle.app/Contents/Info.plist"
+long_label=microsoftazurestorageexplorer
+print -r -- "$long_label" >> "$apps"
+check 0 "$long_label" "$io" list --installed
+/usr/bin/awk -v label="$long_label" '
+    /^LABEL/ { status_col = index($0, "STATUS"); version_col = index($0, "VERSION") }
+    $1 == "brave" { short_aligned = index($0, "Installed") == status_col && index($0, "1.23") == version_col }
+    $1 == label { long_aligned = index($0, "Unknown") == status_col && index($0, "-") == version_col }
+    END { exit !(short_aligned && long_aligned) }
+' <<< "$output" || fail 'installed list column alignment'
+check 0 "$long_label" /usr/bin/script -q /dev/null "$io" list
+/usr/bin/awk -v label="$long_label" '
+    /LABEL +STATUS/ { status_col = index($0, "STATUS") - index($0, "LABEL") + 1 }
+    $1 == "brave" { short_aligned = index($0, "Registered") == status_col }
+    $1 == label { long_aligned = index($0, "Registered") == status_col }
+    END { exit !(short_aligned && long_aligned) }
+' <<< "$output" || fail 'terminal registry list column alignment'
+check 0 'Deregistered' "$io" remove "$long_label"
 check 0 'Registered' "$io" add rectangle
-check 0 '1 outdated' "$io" outdated rectangle
-[[ $output == *'1.23'*'1.24'*'Outdated'* ]] || fail 'outdated version comparison'
-check 0 'Up to date' env MOCK_LATEST=v1.23 "$io" outdated rectangle
-check 0 'Up to date' env MOCK_LATEST=v1.22 "$io" outdated rectangle
-check 0 'Unknown (release lookup unavailable)' env MOCK_LATEST=offline "$io" outdated rectangle
-check 0 'Unknown (release lookup unavailable)' env MOCK_LATEST=v1.24-beta "$io" outdated rectangle
-check 0 'Unknown (no release source)' "$io" outdated brave
-check 0 'Not found' "$io" outdated current
-check 1 'is not registered' "$io" outdated unknown-app
+"$io" completion bash > "$work/io.bash"
+check 0 'brave' env PATH="${io:h}:$PATH" /bin/bash -c '
+    source "$1"
+    COMP_WORDS=(io update br)
+    COMP_CWORD=2
+    _io_complete
+    printf "%s\n" "${COMPREPLY[@]}"
+' bash "$work/io.bash"
+[[ $output == brave ]] || fail 'Bash completion did not filter registered labels'
+check 0 'brave' env PATH="${io:h}:$PATH" /bin/zsh -fc '
+    autoload -Uz compinit
+    compinit -D
+    source <(io completion zsh)
+    [[ ${_comps[io]} == _io_complete ]] || exit 1
+    compadd() { print -rl -- "${candidates[@]}"; }
+    words=(io update "")
+    CURRENT=3
+    _io_complete
+'
+[[ $output == $'brave\ncurrent\nrectangle\n--all' ]] || fail 'Zsh completion omitted registered labels'
 check 0 'Deregistered' "$io" remove rectangle
 
 # Simulate administrator ownership only inside the disposable fixture tree.
@@ -222,6 +246,13 @@ check 0 Deregistered "$io" remove brave
 check 0 'Deployment completed' "$io" install brave
 [[ $output == *'==> Installing brave'* ]] || fail 'missing install heading'
 check 0 'Registry: Registered' "$io" info brave
+check 0 '==> Reinstalling brave' env MOCK_EXPECT_FORCE=1 "$io" reinstall brave
+check 0 '1 completed, 1 current' env MOCK_EXPECT_FORCE=1 "$io" reinstall brave-other current
+check 0 'Registry: Registered' "$io" info brave-other
+check 0 'Deregistered' "$io" remove brave-other
+check 3 'Skipped (Installomator exit 12)' env MOCK_EXPECT_FORCE=1 "$io" reinstall blocked
+check 1 'Unknown application label: absent' env MOCK_EXPECT_FORCE=1 "$io" reinstall brave absent
+[[ $output != *'==> Reinstalling'* ]] || fail 'invalid reinstall batch deployed an app'
 check 0 'Already current' "$io" install current
 batch_config="$work/batch config"
 mkdir -p "$batch_config/io"
@@ -245,6 +276,18 @@ printf '%s\n' blocked broken ambiguous | /usr/bin/xargs -P 3 -n 1 "$io" add >/de
 check 1 '1 completed, 1 current, 1 skipped, 1 failed, 1 unknown' "$io" update --all
 check 0 'Deregistered' "$io" remove broken
 check 3 '1 completed, 1 current, 1 skipped, 0 failed, 1 unknown' "$io" update --all
+before=$(< "$apps")
+check 0 '1 completed, 1 current, 0 skipped, 0 failed, 0 unknown' \
+    "$io" update --all --exclude BLOCKED --exclude ambiguous
+[[ $output == *'Excluded: blocked'* && $output == *'Excluded: ambiguous'* &&
+   $output != *'Updating blocked'* && $output != *'Updating ambiguous'* ]] || fail 'update exclusions'
+[[ $(< "$apps") == "$before" ]] || fail 'temporary exclusion changed registry'
+check 0 'No applications to update.' "$io" update --all --exclude brave --exclude current --exclude blocked --exclude ambiguous
+[[ $output != *'Updating '* ]] || fail 'all-excluded update invoked a deployment'
+check 1 'Excluded label is not registered' "$io" update --all --exclude typo
+[[ $output != *'Updating '* ]] || fail 'invalid exclusion allowed an update'
+check 2 '--exclude requires an application label' "$io" update --all --exclude
+check 2 'Use --exclude with --all' "$io" update brave --exclude blocked
 
 export MOCK_CASKS="$work/installed-casks" MOCK_REMOVED="$work/removed-casks"
 print -rl -- 'old-app@2' blocked current missing-label brave ringcentral visual-studio-code > "$MOCK_CASKS"
@@ -390,16 +433,18 @@ check 1 'Unsafe system directory' "$project/scripts/install.sh"
 rm "$opt/unrelated"
 rmdir "$opt"
 rmdir "${opt:h}" "${link:h}" "${link:h:h}"
-check 0 'Installed io 0.1.0' "$project/scripts/install.sh"
+source_version=$(< "$project/VERSION")
+check 0 "Installed io $source_version" "$project/scripts/install.sh"
 [[ $(readlink "$link") == "$opt/bin/io" && -x $link ]] || fail 'invalid installed link'
 check 0 'Usage:' "$link" --help
 touch "$opt/bin/unrelated"
 check 1 'Unexpected entries' "$project/scripts/uninstall.sh"
 [[ -f $opt/bin/unrelated && -L $link ]] || fail 'uninstall removed a conflicting file'
 rm "$opt/bin/unrelated"
-print 0.1.1 > "$project/VERSION"
-check 0 'Installed io 0.1.1' "$project/scripts/install.sh"
-[[ $(< "$opt/VERSION") == 0.1.1 ]] || fail 'upgrade did not replace version'
+upgrade_version="${source_version%.*}.$(( ${source_version##*.} + 1 ))"
+print -r -- "$upgrade_version" > "$project/VERSION"
+check 0 "Installed io $upgrade_version" "$project/scripts/install.sh"
+[[ $(< "$opt/VERSION") == "$upgrade_version" ]] || fail 'upgrade did not replace version'
 before=$(< "$apps")
 check 0 'application files removed' "$project/scripts/uninstall.sh"
 [[ ! -e $opt && ! -L $link && $(< "$apps") == "$before" && -f $cache ]] || fail 'uninstall scope'

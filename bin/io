@@ -49,11 +49,12 @@ Usage: io <command> [argument]
   available       List catalog labels
   info <label>    Show catalog and registry details
   install <label> … Install and register one or more applications
+  reinstall <label> … Force a fresh deployment through Installomator
   update <label>  Update a registered application
-  update --all    Update every registered application
+  update --all [--exclude <label>] … Update registered applications with optional exclusions
   list            List registered applications
   list --installed Show local presence and versions for registered applications
-  outdated [label] Check registered apps for newer stable versions
+  completion <bash|zsh> Print shell completion definitions
   add <label>     Register an application without installing it
   remove <label>  Deregister an application
   replace <cask> … Review selected casks (--dry-run to preview, -y to proceed)
@@ -164,8 +165,22 @@ local_catalog() {
     ' "$engine"
 }
 
-installed_inventory() {
-    local metadata label name app package installed_app entry root plist version presence count version_source
+registry_label_width() {
+    local label
+    local -i width=24
+    for label in "${registered[@]}"; do
+        if (( ${#label} > width )); then width=${#label}; fi
+    done
+    print -r -- "$width"
+}
+
+list_installed() {
+    load_registry || return 1
+    if (( ! ${#registered} )); then
+        status 'No registered applications.'
+        return 0
+    fi
+    local metadata label name app package installed_app entry root plist version presence count label_width
     local -A records
     if inspect_engine && metadata=$(local_catalog 1); then
         for entry in "${(@f)metadata}"; do
@@ -174,13 +189,14 @@ installed_inventory() {
     else
         warn "Local Installomator label metadata unavailable."
     fi
+    label_width=$(registry_label_width)
+    printf '%-*s  %-12s  %s\n' "$label_width" LABEL STATUS VERSION
     for label in "${registered[@]}"; do
         entry=${records[$label]}
         IFS='|' read -r name app package installed_app <<< "$entry"
         [[ -z $installed_app ]] || app=$installed_app
         [[ -n $app ]] || { [[ -z $name || $name == '?' ]] || app="$name.app"; }
         version=-
-        version_source=-
         presence=Unknown
         count=0
         if [[ -n $app && $app != '?' && $app == *.app ]]; then
@@ -190,12 +206,8 @@ installed_inventory() {
                 [[ -f $plist ]] || continue
                 if /usr/bin/plutil -extract CFBundleIdentifier raw -expect string "$plist" >/dev/null 2>&1; then
                     (( count += 1 ))
-                    if version=$(/usr/bin/plutil -extract CFBundleShortVersionString raw -expect string "$plist" 2>/dev/null); then
-                        version_source=short
-                    else
+                    version=$(/usr/bin/plutil -extract CFBundleShortVersionString raw -expect string "$plist" 2>/dev/null) ||
                         version=$(/usr/bin/plutil -extract CFBundleVersion raw "$plist" 2>/dev/null) || version=-
-                        version_source=build
-                    fi
                 else
                     presence=Unknown
                 fi
@@ -212,93 +224,8 @@ installed_inventory() {
             presence='Receipt only'
         fi
         [[ -n $version && $version != *[[:cntrl:]\|]* ]] || version=-
-        printf '%s|%s|%s|%s\n' "$label" "$presence" "$version" "$version_source"
+        printf '%-*s  %-12s  %s\n' "$label_width" "$label" "$presence" "$version"
     done
-}
-
-latest_app_version() (
-    local url field repo json release
-    case $1 in
-        rectangle) repo=rxhanson/Rectangle ;;
-        betterdisplay) repo=waydabber/BetterDisplay ;;
-        drawio) repo=jgraph/drawio-desktop ;;
-        keka) repo=aonez/Keka ;;
-        joplin) repo=laurent22/joplin ;;
-        markdownpreview) repo=pluk-inc/markdown-preview ;;
-        sloth) repo=sveinbjornt/Sloth ;;
-        vorssaint) repo=vorssaint/vorssaint-utils ;;
-        shottr) url=https://shottr.cc/api/version.json field=latestVersion ;;
-        obsidian)
-            url=https://raw.githubusercontent.com/obsidianmd/obsidian-releases/master/desktop-releases.json
-            field=latestVersion ;;
-        visualstudiocode) url=https://update.code.visualstudio.com/api/releases/stable field=0 ;;
-        *) return 2 ;;
-    esac
-    if [[ -n $repo ]]; then
-        url="https://api.github.com/repos/$repo/releases/latest"
-        field=tag_name
-    fi
-    json=$(/usr/bin/curl -qfsL --proto '=https' --proto-redir '=https' --connect-timeout 3 --max-time 6 \
-        --max-filesize 1048576 "$url" 2>/dev/null) || return 1
-    release=$(/usr/bin/plutil -extract "$field" raw -expect string - 2>/dev/null <<< "$json") || return 1
-    print -r -- "${release#v}"
-)
-
-report_installed() {
-    local mode=$1 filter=${2:-} inventory label presence version version_source latest result rc
-    local -i outdated=0 checked=0 unknown=0 missing=0
-    local version_pattern='^[0-9]{1,8}(\.[0-9]{1,8}){1,5}$'
-    load_registry || return 1
-    if [[ -n $filter ]]; then
-        has_registered_label "$filter" || die "$filter is not registered."
-        registered=("$filter")
-    fi
-    if (( ! ${#registered} )); then
-        status 'No registered applications.'
-        return 0
-    fi
-    inventory=$(installed_inventory) || return 1
-    if [[ $mode == list ]]; then
-        printf '%-24s %-12s %s\n' LABEL STATUS VERSION
-    else
-        autoload -Uz is-at-least
-        printf '%-24s %-16s %-18s %s\n' LABEL INSTALLED LATEST STATUS
-    fi
-    while IFS='|' read -r label presence version version_source; do
-        if [[ $mode == list ]]; then
-            printf '%-24s %-12s %s\n' "$label" "$presence" "$version"
-            continue
-        fi
-        latest=-
-        if [[ $presence == 'Not found' ]]; then
-            result=$presence
-            (( missing += 1 ))
-        elif [[ $presence != Installed || $version_source != short || ! $version =~ $version_pattern ]]; then
-            result='Unknown (installed version unavailable or incompatible)'
-            (( unknown += 1 ))
-        else
-            rc=0
-            latest=$(latest_app_version "$label") || rc=$?
-            if (( rc )) || [[ ! $latest =~ $version_pattern ]]; then
-                latest=-
-                result='Unknown (release lookup unavailable)'
-                (( rc != 2 )) || result='Unknown (no release source)'
-                (( unknown += 1 ))
-            else
-                (( checked += 1 ))
-                if is-at-least "$latest" "$version"; then
-                    result='Up to date'
-                else
-                    result=Outdated
-                    (( outdated += 1 ))
-                fi
-            fi
-        fi
-        printf '%-24s %-16s %-18s %s\n' "$label" "$version" "$latest" "$result"
-    done <<< "$inventory"
-    if [[ $mode == outdated ]]; then
-        status "$outdated outdated, $(( checked - outdated )) up to date, $unknown unknown, $missing not found."
-    fi
 }
 
 read_catalog() {
@@ -442,7 +369,7 @@ deployment_label_allowed() {
 }
 
 run_engine() {
-    local label=$1 rc=0 action=Updating
+    local label=$1 rc=0 action=Updating install_mode=
     local heading_color= step_color= progress_reset=
     local -a sudo_flags pipeline_status
     outcome=failed
@@ -457,6 +384,10 @@ run_engine() {
     scratch=$(/usr/bin/mktemp /private/tmp/io-run.XXXXXXXX) || return 1
     [[ $command_name == update ]] || action=Installing
     [[ $command_name != replace ]] || action="io: $action"
+    if [[ $command_name == reinstall ]]; then
+        action=Reinstalling
+        install_mode=force
+    fi
     if use_color 2; then
         heading_color=$'\e[1;32m'
         step_color=$'\e[1;34m'
@@ -465,7 +396,7 @@ run_engine() {
     printf '%s==>%s %s %s%s%s\n' "$heading_color" "$progress_reset" \
         "$action" "$heading_color" "$label" "$progress_reset" >&2
     /usr/bin/sudo "${sudo_flags[@]}" -- "$engine" "$label" DEBUG=0 NOTIFY=silent \
-        BLOCKING_PROCESS_ACTION=silent_fail INSTALL= LOGGING=INFO 2>&1 |
+        BLOCKING_PROCESS_ACTION=silent_fail "INSTALL=$install_mode" LOGGING=INFO 2>&1 |
         /usr/bin/tee "$scratch" |
         /usr/bin/awk -F ' +: +' -v app="$label" -v marker="${step_color}==>${progress_reset}" '
             $3 == app {
@@ -529,7 +460,7 @@ run_engine() {
 deploy_app() {
     local label=$1
     run_engine "$label" || return $?
-    if [[ $command_name == install ]] && ! change_registry add "$label"; then
+    if [[ $command_name == install || $command_name == reinstall ]] && ! change_registry add "$label"; then
         outcome=failed
         error "$label: Deployment finished, but the registry could not be updated."
         return 1
@@ -895,12 +826,15 @@ case $command_name in
         (( $# == 0 )) || usage_error "$command_name takes no arguments" ;;
     list)
         [[ $# == 0 || ( $# == 1 && $1 == --installed ) ]] || usage_error "Usage: io list [--installed]" ;;
+    completion)
+        [[ $# == 1 && ( $1 == bash || $1 == zsh ) ]] || usage_error "Usage: io completion <bash|zsh>" ;;
+    install|reinstall)
+        (( $# )) || usage_error "Usage: io $command_name <label> …" ;;
     outdated)
-        (( $# <= 1 )) || usage_error "Usage: io outdated [label]"
-        if (( $# )); then valid_label "${1:l}" || usage_error "Invalid or reserved application label"; fi ;;
-    install)
-        (( $# )) || usage_error "Usage: io install <label> …" ;;
-    search|info|add|remove|update)
+        usage_error "io outdated has been removed. Use io list --installed to view local versions" ;;
+    update)
+        (( $# )) || usage_error "Usage: io update <label> or io update --all [--exclude <label>] …" ;;
+    search|info|add|remove)
         (( $# == 1 )) || usage_error "$command_name requires one argument" ;;
     replace|upgrade-engine) ;;
     -*)
@@ -912,8 +846,68 @@ case $command_name in
 esac
 case $command_name in
     help|--help|-h) help_text; exit 0 ;;
+    completion)
+        cat <<'COMPLETION'
+_io_candidates() {
+    case "$1" in
+        '')
+            printf '%s\n' search available info install reinstall update list add remove replace refresh doctor upgrade-engine version completion help
+            command io available 2>/dev/null ;;
+        install|reinstall|add|info) command io available 2>/dev/null ;;
+        update)
+            if [ "$2" = --exclude ]; then
+                command io list 2>/dev/null
+            elif [ "$3" = --all ]; then
+                printf '%s\n' --exclude
+            else
+                command io list 2>/dev/null
+                printf '%s\n' --all
+            fi ;;
+        remove) command io list 2>/dev/null ;;
+        replace)
+            case "$2" in
+                --label) command io available 2>/dev/null ;;
+                --map) ;;
+                *)
+                    command brew list --cask -1 2>/dev/null
+                    [ "$2" = --exclude ] || printf '%s\n' --all --dry-run --exclude --label --map --yes -y ;;
+            esac ;;
+        list) printf '%s\n' --installed ;;
+        upgrade-engine) printf '%s\n' --check --yes -y ;;
+        completion) printf '%s\n' bash zsh ;;
+    esac
+}
+COMPLETION
+        if [[ $1 == bash ]]; then
+            cat <<'BASH'
+_io_complete() {
+    local subcommand="" previous="${COMP_WORDS[COMP_CWORD-1]}" candidate
+    (( COMP_CWORD <= 1 )) || subcommand="${COMP_WORDS[1]}"
+    COMPREPLY=()
+    while IFS= read -r candidate; do
+        [ -n "$candidate" ] || continue
+        case "$candidate" in
+            "${COMP_WORDS[COMP_CWORD]}"*) COMPREPLY+=("$candidate") ;;
+        esac
+    done <<< "$(_io_candidates "$subcommand" "$previous" "${COMP_WORDS[2]:-}")"
+}
+complete -F _io_complete io
+BASH
+        else
+            cat <<'ZSH'
+_io_complete() {
+    local subcommand="" previous=${words[CURRENT-1]}
+    local -a candidates
+    (( CURRENT <= 2 )) || subcommand=${words[2]}
+    candidates=("${(@f)$(_io_candidates "$subcommand" "$previous" "${words[3]:-}")}")
+    compadd -a candidates
+}
+compdef _io_complete io
+ZSH
+        fi
+        exit 0 ;;
     search) [[ -n $1 ]] || usage_error "Search query is empty" ;;
-    install)
+    install|reinstall)
         typeset -a install_labels
         for label in "$@"; do
             label=${label:l}
@@ -922,12 +916,26 @@ case $command_name in
         done
         install_labels=("${(@u)install_labels}")
         ;;
-    info|add|remove|update)
+    update)
         label=${1:l}
-        if [[ $command_name != update || $label != --all ]]; then
+        shift
+        typeset -A update_excluded
+        if [[ $label == --all ]]; then
+            while (( $# )); do
+                [[ $1 == --exclude ]] || usage_error "Expected --exclude <label> after --all"
+                exclusion=${2:l}
+                valid_label "$exclusion" || usage_error "--exclude requires an application label"
+                update_excluded[$exclusion]=1
+                shift 2
+            done
+        else
             valid_label "$label" || usage_error "Invalid or reserved application label"
+            (( $# == 0 )) || usage_error "Use --exclude with --all"
         fi
         ;;
+    info|add|remove)
+        label=${1:l}
+        valid_label "$label" || usage_error "Invalid or reserved application label" ;;
 esac
 
 (( EUID != 0 )) || die "Run io as your regular user. It invokes sudo when deploying applications."
@@ -937,9 +945,6 @@ case $command_name in
     *) load_config ;;
 esac
 case $command_name in
-    outdated)
-        report_installed outdated "${1:l}"
-        exit $? ;;
     replace)
         replace_casks "$@"
         exit $? ;;
@@ -986,13 +991,16 @@ case $command_name in
     list)
         if [[ ${1:-} == --installed ]]; then
             load_config
-            report_installed list
+            list_installed
             exit $?
         fi
         load_registry || exit 1
         if [[ -t 1 ]]; then
-            printf '%-24s %s\n' LABEL STATUS
-            for label in "${registered[@]}"; do printf '%-24s %s\n' "$label" Registered; done
+            label_width=$(registry_label_width)
+            printf '%-*s  %s\n' "$label_width" LABEL STATUS
+            for label in "${registered[@]}"; do
+                printf '%-*s  %s\n' "$label_width" "$label" Registered
+            done
             print
             status "${#registered} registered application(s)."
         elif (( ${#registered} )); then
@@ -1007,7 +1015,7 @@ case $command_name in
         load_catalog 1 || exit 1
         success "${#labels} labels from $catalog_source."
         ;;
-    install)
+    install|reinstall)
         deployment_ready && load_catalog && load_registry || exit 1
         for label in "${install_labels[@]}"; do
             has_catalog_label "$label" || die "Unknown application label: $label."
@@ -1058,16 +1066,31 @@ case $command_name in
         load_registry || exit 1
         if [[ $label != --all ]]; then
             has_registered_label "$label" || die "$label is not registered. Use io add or io install."
-        elif (( ! ${#registered} )); then
-            status 'No registered applications.'
-            exit 0
-        fi
-        deployment_ready && load_catalog || exit 1
-        if [[ $label != --all ]]; then
+            deployment_ready && load_catalog || exit 1
             run_engine "$label"
             exit $?
         fi
-        deploy_batch "${registered[@]}"
+        for exclusion in "${(@k)update_excluded}"; do
+            has_registered_label "$exclusion" || die "Excluded label is not registered: $exclusion."
+        done
+        if (( ! ${#registered} )); then
+            status 'No registered applications.'
+            exit 0
+        fi
+        typeset -a update_labels
+        for label in "${registered[@]}"; do
+            if [[ -n ${update_excluded[$label]} ]]; then
+                status "Excluded: $label"
+            else
+                update_labels+=("$label")
+            fi
+        done
+        if (( ! ${#update_labels} )); then
+            status 'No applications to update.'
+            exit 0
+        fi
+        deployment_ready && load_catalog || exit 1
+        deploy_batch "${update_labels[@]}"
         exit $?
         ;;
 esac

@@ -42,13 +42,15 @@ This removes the managed io files and its matching link. Installomator, managed 
 | `io available` | Print the catalog, one label per line. |
 | `io info <label>` | Show the label, catalog source, and registry status. |
 | `io install <label> …` | Deploy one or more apps through Installomator and register each confirmed or already-current app. |
+| `io reinstall <label> …` | Request a forced deployment for one or more catalog labels, including apps at the latest version. |
 | `io <label>` | Shorthand for installation. Use the explicit form if a label is also a command name. |
 | `io add <label>` | Register a catalog label without invoking Installomator. |
 | `io list` | Show registered labels. Redirected output contains one label per line. |
 | `io list --installed` | Show the local presence and version of registered apps where identifiable. |
-| `io outdated [label]` | Check all registered apps or one label for a newer stable release without installing it. |
+| `io completion <bash\|zsh>` | Print completion definitions for the selected shell. |
 | `io update <label>` | Run Installomator for a registered label. |
 | `io update --all` | Process all registered labels, continue after individual failures, and print totals. |
+| `io update --all --exclude <label> …` | Skip the named registered apps for this run. Repeat `--exclude` for multiple labels. |
 | `io remove <label>` | Deregister a label. Application files and preferences are preserved. |
 | `io replace <cask>`, `io replace --all` | Review and confirm replacing Homebrew casks with Installomator deployments. |
 | `io upgrade-engine` | Check for and install a newer stable release of the underlying Installomator engine. |
@@ -67,6 +69,8 @@ io update --all
 Run io as your regular user. The wrapper calls sudo only for deployments. With redirected stdin, it uses `sudo -n` so unattended jobs fail promptly if authorization is unavailable. Use ordinary sudo policy for this machine and keep the Installomator script and its resolved parent directories protected from non-root writes. Group/other-writable paths and paths with ACL entries are rejected for privileged execution.
 
 For example, `io install firefox googlechrome` validates every label before deploying anything, then processes each distinct label in the order given. A batch continues after individual failures and prints a summary.
+
+`io reinstall firefox googlechrome` follows the same batch rules and starts without an extra confirmation. It passes `INSTALL=force` to Installomator and registers confirmed deployments. Label-specific behavior and blocking-process checks still apply.
 
 ## Replace Homebrew casks
 
@@ -122,7 +126,31 @@ The registry is a plaintext manifest with one lowercase label per line. You can 
 
 `io list --installed` reads literal hints from the local Installomator script and checks app bundles in `/Applications`, `/Applications/Utilities`, and `~/Applications`. `Not found` refers to those locations. `Unknown` indicates unavailable or ambiguous metadata. `Receipt only` indicates a macOS package receipt, which can survive removal of the installed files. The command does not run label code or query vendors.
 
-`io outdated` compares local bundle release versions with stable release metadata. Initial coverage includes BetterDisplay, draw.io, Joplin, Keka, Markdown Preview, Obsidian, Rectangle, Shottr, Sloth, Visual Studio Code, and Vorssaint. Apps without a supported release source, a comparable version, or a usable response show `Unknown`. A successful report exits zero, including when updates are available or some versions are unknown. The command fetches metadata only and makes no registry or application changes.
+## Shell completion
+
+`io` runs from either Bash or Zsh using macOS's bundled Zsh as its interpreter. To enable completions, add the matching lines to your shell startup file after `io` is on your `PATH`.
+
+Bash. Generate the completion file once:
+
+```sh
+mkdir -p ~/.config/io
+io completion bash > ~/.config/io/completion.bash
+```
+
+Then add this line to `~/.bashrc`, or to `~/.bash_profile` for login shells that do not load `.bashrc`:
+
+```sh
+source ~/.config/io/completion.bash
+```
+
+Zsh (`~/.zshrc`):
+
+```zsh
+autoload -Uz compinit && compinit
+source <(io completion zsh)
+```
+
+If your Zsh setup already runs `compinit`, add only the `source` line after it. Completions include catalog labels for installs, registry labels for updates, and installed Homebrew casks for replacement when `brew` is on your shell's `PATH`.
 
 ## Catalog behavior
 
@@ -159,6 +187,6 @@ Run the fixture suite as a regular user on macOS:
 
 The suite uses a mock engine and simulated sudo and network responses. It exercises catalog fallback and cache recovery, concurrent registry changes, deployment outcomes, invalid inputs, and installation and removal in a temporary system layout. It does not require elevated privileges or touch real applications. Read-only checks against a real engine include `io doctor`, `io version`, and `io search` with an isolated cache.
 
-Phase 1 reports registry membership and recognized engine outcomes. Installed-app inventory, version reporting, manifest import/export commands, dry-run, shell completions, and native package distribution are future work. Custom engine layouts, prerelease version strings, and undocumented vendor updater output may require future compatibility work.
+Manifest import/export and native package distribution are future work. Custom engine layouts, prerelease version strings, and undocumented vendor updater output may require future compatibility work.
 
 Licensed under the [MIT License](LICENSE).

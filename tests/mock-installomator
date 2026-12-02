@@ -42,12 +42,14 @@ fi
 
 label=$1
 shift
+expected_install=INSTALL=
+[[ ${MOCK_EXPECT_FORCE:-0} != 1 ]] || expected_install=INSTALL=force
 [[ $# == 5 && $1 == DEBUG=0 && $2 == NOTIFY=silent &&
-   $3 == BLOCKING_PROCESS_ACTION=silent_fail && $4 == INSTALL= &&
+   $3 == BLOCKING_PROCESS_ACTION=silent_fail && $4 == "$expected_install" &&
    $5 == LOGGING=INFO ]] || exit 91
 
 case $label in
-    brave|brave-alias)
+    brave|brave-alias|brave-other)
         print -r -- "2026-11-25 12:00:00 : REQ   : $label : Downloading fixture.dmg"
         print -r -- "2026-11-25 12:00:00 : REQ   : $label : Installing Fixture"
         print -r -- "2026-11-25 12:00:00 : INFO  : $label : Verifying: fixture.dmg"

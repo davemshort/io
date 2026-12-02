@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0
+
+- Remove the standalone outdated report and its vendor-specific lookups.
+- Add forced reinstalls for one or more Installomator catalog labels.
+- Add Bash and Zsh completions.
+- Allow temporary app exclusions in bulk updates.
+- Keep registry and installed-app columns aligned for long labels.
+
 ## 0.1.0
 
 - Support installing multiple labels in one command with prevalidation and an outcome summary.
