@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
+- Add `io install-engine` for verified first-time Installomator setup.
+
 ## 0.2.0
 
 - Remove the standalone outdated report and its vendor-specific lookups.

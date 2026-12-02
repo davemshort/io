@@ -5,7 +5,7 @@
 ## Requirements
 
 - macOS on Apple Silicon or Intel, with the bundled Zsh and system utilities.
-- An independently installed copy of [Installomator](https://github.com/Installomator/Installomator/releases). This release was checked against 10.10. Deployment requires sudo authorization for the configured engine.
+- [Installomator](https://github.com/Installomator/Installomator/releases) for app deployment. Use `io install-engine` if it is missing. Deployment requires sudo authorization for the configured engine.
 - HTTPS access to GitHub when an upstream catalog is needed. A normal catalog read with a supported local engine works offline.
 
 There are no additional runtime dependencies or telemetry in io.
@@ -54,6 +54,7 @@ This removes the managed io files and its matching link. Installomator, managed 
 | `io remove <label>` | Deregister a label. Application files and preferences are preserved. |
 | `io replace <cask>`, `io replace --all` | Review and confirm replacing Homebrew casks with Installomator deployments. |
 | `io upgrade-engine` | Check for and install a newer stable release of the underlying Installomator engine. |
+| `io install-engine` | Install the latest stable Installomator package at the default path. |
 | `io refresh` | Rebuild the catalog from the configured engine or fetch its upstream fallback. |
 | `io doctor` | Check the configured engine, path permissions, registry, and cache without downloading or deploying. |
 | `io version`, `io --version` | Print the io and locally configured Installomator versions. |
@@ -93,13 +94,16 @@ If a single cask has no exact label, io suggests similar label names. The intera
 
 Replacement uses Homebrew from `/opt/homebrew/bin` or `/usr/local/bin`. Close the apps before proceeding. io checks sudo authorization before removal, calls `brew uninstall --cask` without `--zap`, and registers each replacement after Installomator confirms deployment or reports it is already current. A failed or unconfirmed replacement stops the run. io prints the Homebrew reinstall command if a cask may need recovery. Earlier successful replacements stay registered.
 
-## Upgrade Installomator
+## Install or upgrade Installomator
 
 ```sh
+io install-engine          # Set up Installomator if it is missing
 io upgrade-engine --check  # Compare the installed engine with the latest stable release
 io upgrade-engine          # Ask before installing a newer release
 io upgrade-engine -y       # Install a newer release without the io prompt
 ```
+
+`io install-engine` asks before installing. Pass `-y` to skip the io prompt. If Installomator is already present, the command reports its version and points to `io upgrade-engine`.
 
 The upgrade supports the official package installation at the default Installomator path. io verifies the GitHub release checksum and checks Apple's notarization and the expected Developer ID Installer team before invoking macOS Installer with sudo. After installation it verifies the engine version and refreshes the label catalog. With no terminal, pass `-y` to authorize the upgrade. macOS may still require sudo authentication. Use `--check` to compare the version of a custom installation.
 

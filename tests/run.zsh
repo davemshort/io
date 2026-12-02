@@ -39,6 +39,9 @@ shift
 if [[ $1 == /usr/sbin/installer ]]; then
     [[ $# == 5 && $2 == -pkg && -f $3 && $4 == -target && $5 == / ]] || exit 90
     print 'installer called' >> "$MOCK_ENGINE_ACTIONS"
+    if [[ ! -f $MOCK_DEFAULT_ENGINE ]]; then
+        /bin/cp "${MOCK_DEFAULT_ENGINE:h}/mock engine" "$MOCK_DEFAULT_ENGINE" || exit 90
+    fi
     /usr/bin/sed -i '' 's/^VERSION="10.10"$/VERSION="10.11"/' "$MOCK_DEFAULT_ENGINE"
     exit $?
 fi
@@ -115,6 +118,7 @@ check 2 'requires one' "$io" add
 check 2 'Invalid' "$io" install 'brave;id'
 check 2 'reserved' "$io" install valuesfromarguments
 check 1 'unavailable' "$io" install brave
+[[ $output == *'Run io install-engine'* ]] || fail 'missing engine did not provide setup instructions'
 check 0 '' "$io" list
 [[ ! -e $XDG_CONFIG_HOME && ! -e $XDG_CACHE_HOME ]] || fail 'unexpected directory creation'
 export MOCK_TAG=release MOCK_NETWORK=offline
@@ -400,6 +404,17 @@ check 0 'Installomator upgraded to 10.11' env TERM=xterm-256color \
 check 0 'No upgrade needed' "$io" upgrade-engine --check
 [[ $(< "$MOCK_ENGINE_ACTIONS") == 'installer called' && $(< "$cache") == *10.11* ]] ||
     fail 'upgrade did not install once and refresh catalog'
+check 0 'already installed. Use io upgrade-engine' "$io" install-engine -y
+[[ $(< "$MOCK_ENGINE_ACTIONS") == 'installer called' ]] || fail 'install-engine overwrote an existing engine'
+rm "$MOCK_DEFAULT_ENGINE" "$MOCK_ENGINE_ACTIONS"
+check 0 'Check only. Pass -y to install' "$io" install-engine
+[[ ! -e $MOCK_DEFAULT_ENGINE && ! -e $MOCK_ENGINE_ACTIONS ]] || fail 'non-interactive setup installed without -y'
+check 1 'Developer ID verification' env MOCK_SIGNER=BADTEAM123 "$io" install-engine -y
+[[ ! -e $MOCK_DEFAULT_ENGINE && ! -e $MOCK_ENGINE_ACTIONS ]] || fail 'unverified initial setup reached installer'
+check 0 'Installomator 10.11 installed.' "$io" install-engine -y
+check 0 'Installomator 10.11' "$io" version
+[[ $(< "$MOCK_ENGINE_ACTIONS") == 'installer called' && $(< "$cache") == *10.11* ]] ||
+    fail 'initial setup did not install once and refresh catalog'
 
 print -r -- INVALID > "$apps"
 check 1 'Invalid label' "$io" list
@@ -441,7 +456,8 @@ touch "$opt/bin/unrelated"
 check 1 'Unexpected entries' "$project/scripts/uninstall.sh"
 [[ -f $opt/bin/unrelated && -L $link ]] || fail 'uninstall removed a conflicting file'
 rm "$opt/bin/unrelated"
-upgrade_version="${source_version%.*}.$(( ${source_version##*.} + 1 ))"
+release_version=${source_version%%-*}
+upgrade_version="${release_version%.*}.$(( ${release_version##*.} + 1 ))"
 print -r -- "$upgrade_version" > "$project/VERSION"
 check 0 "Installed io $upgrade_version" "$project/scripts/install.sh"
 [[ $(< "$opt/VERSION") == "$upgrade_version" ]] || fail 'upgrade did not replace version'

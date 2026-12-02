@@ -60,6 +60,7 @@ Usage: io <command> [argument]
   replace <cask> … Review selected casks (--dry-run to preview, -y to proceed)
   replace --all   Review a bulk migration (--exclude <cask>, --map <cask>=<label>)
   upgrade-engine  Upgrade Installomator from its stable release (--check or -y)
+  install-engine  Install the latest stable Installomator release (-y to skip confirmation)
   refresh         Refresh the catalog
   doctor          Check the configuration, engine, and local state
   version         Print io and Installomator versions
@@ -100,6 +101,10 @@ load_config() {
 
 # Read version metadata without executing the configured file.
 inspect_engine() {
+    if [[ ! -e $engine && ! -L $engine && $engine == "$default_engine" ]]; then
+        error "Installomator is unavailable at $engine. Run io install-engine to install it."
+        return 1
+    fi
     [[ -x $engine && -f $engine ]] || { error "Installomator is unavailable at $engine."; return 1; }
     engine=${engine:A}
     [[ $engine != *[[:cntrl:]]* ]] || return 1
@@ -732,19 +737,32 @@ replace_casks() {
     success "Replaced $replaced Homebrew cask(s)."
 }
 
-upgrade_engine() (
+manage_engine() (
+    local action=upgrade
+    [[ $command_name != install-engine ]] || action=install
     local check_only=0 assume_yes=0 option directory release tag latest answer asset_count index
     local asset_name digest= checksum assessment signature
     local -a sudo_flags
     for option in "$@"; do
         case $option in
-            --check) check_only=1 ;;
+            --check)
+                [[ $action == upgrade ]] || usage_error "Use --check with io upgrade-engine"
+                check_only=1 ;;
             -y|--yes) assume_yes=1 ;;
-            *) usage_error "Unrecognized upgrade-engine option: $option" ;;
+            *) usage_error "Unrecognized $command_name option: $option" ;;
         esac
     done
     (( ! (check_only && assume_yes) )) || usage_error "Choose either --check or -y"
-    inspect_engine || exit 1
+    if [[ $action == install ]]; then
+        if [[ -e $engine || -L $engine ]]; then
+            inspect_engine || exit 1
+            status "Installomator $engine_version is already installed. Use io upgrade-engine to check for updates."
+            exit 0
+        fi
+        [[ $engine == "$default_engine" ]] || die "The official package installs at $default_engine. Update installomator_path to use that location."
+    else
+        inspect_engine || exit 1
+    fi
     directory=$(/usr/bin/mktemp -d /private/tmp/io-engine.XXXXXXXX) || exit 1
     trap '[[ -z $scratch ]] || /bin/rm -f -- "$scratch"; /bin/rm -rf -- "$directory"' EXIT
     release=$directory/release.json
@@ -759,24 +777,32 @@ upgrade_engine() (
         $(/usr/bin/plutil -extract prerelease raw -expect bool "$release") == false ]] ||
         die "The release metadata does not describe a stable Installomator release."
     latest=${tag#v}
-    status "Installomator $engine_version installed. Latest stable: $latest."
-    autoload -Uz is-at-least
-    if is-at-least "$latest" "$engine_version"; then
-        success 'No upgrade needed.'
-        exit 0
+    if [[ $action == upgrade ]]; then
+        status "Installomator $engine_version installed. Latest stable: $latest."
+        autoload -Uz is-at-least
+        if is-at-least "$latest" "$engine_version"; then
+            success 'No upgrade needed.'
+            exit 0
+        fi
+        (( ! check_only )) || exit 0
+        [[ $engine == "$default_engine" ]] && /usr/sbin/pkgutil --pkg-info com.scriptingosx.Installomator >/dev/null 2>&1 ||
+            die "In-place upgrades require the official package installation at $default_engine."
+        trusted_path "$engine" || die "The installed engine path does not pass ownership and permissions checks."
+    else
+        status "Latest stable Installomator: $latest."
+        local parent=${default_engine:h}
+        while [[ ! -e $parent && ! -L $parent ]]; do parent=${parent:h}; done
+        [[ -d $parent && ${parent:A} == "$parent" ]] && trusted_path "$parent" ||
+            die "The installation directory does not pass ownership and permissions checks: $parent."
     fi
-    (( ! check_only )) || exit 0
-    [[ $engine == "$default_engine" ]] && /usr/sbin/pkgutil --pkg-info com.scriptingosx.Installomator >/dev/null 2>&1 ||
-        die "In-place upgrades require the official package installation at $default_engine."
-    trusted_path "$engine" || die "The installed engine path does not pass ownership and permissions checks."
     if (( ! assume_yes )); then
         if [[ ! -t 0 || ! -t 2 ]]; then
-            status 'Check only. Pass -y to upgrade without a prompt.'
+            status "Check only. Pass -y to $action without a prompt."
             exit 0
         fi
         printf 'Download and install Installomator %s? [y/N] ' "$latest" >&2
         if ! read -r answer || [[ ${answer:l} != y && ${answer:l} != yes ]]; then
-            status 'Upgrade cancelled.'
+            if [[ $action == install ]]; then status 'Installation cancelled.'; else status 'Upgrade cancelled.'; fi
             exit 0
         fi
     fi
@@ -809,13 +835,21 @@ upgrade_engine() (
         /usr/bin/grep -Eq '^[[:blank:]]+1\. Developer ID Installer: .+ \(JME5BW3F3R\)$' <<< "$signature" ||
         die "Installomator package failed notarization or Developer ID verification."
     [[ -t 0 ]] || sudo_flags=(-n)
+    if [[ $action == install && ( -e $engine || -L $engine ) ]]; then
+        die "Installomator appeared at $engine during setup. Use io upgrade-engine to check it."
+    fi
     progress "Installing Installomator $latest"
     /usr/bin/sudo "${sudo_flags[@]}" -- /usr/sbin/installer -pkg "$package" -target / ||
         die "Installomator package installation failed."
     inspect_engine && [[ $engine_version == "$latest" ]] ||
         die "The package installer finished, but the expected version was not found at $engine."
-    success "Installomator upgraded to $engine_version."
-    load_catalog 1 || warn "The engine was upgraded. Run io refresh to retry catalog refresh."
+    trusted_path "$engine" || die "The installed engine path does not pass ownership and permissions checks."
+    if [[ $action == install ]]; then
+        success "Installomator $engine_version installed."
+    else
+        success "Installomator upgraded to $engine_version."
+    fi
+    load_catalog 1 || warn "Run io refresh to retry catalog refresh."
 )
 
 (( $# )) || { help_text >&2; exit 2; }
@@ -836,7 +870,7 @@ case $command_name in
         (( $# )) || usage_error "Usage: io update <label> or io update --all [--exclude <label>] …" ;;
     search|info|add|remove)
         (( $# == 1 )) || usage_error "$command_name requires one argument" ;;
-    replace|upgrade-engine) ;;
+    replace|install-engine|upgrade-engine) ;;
     -*)
         usage_error "Unrecognized option" ;;
     *)
@@ -851,7 +885,7 @@ case $command_name in
 _io_candidates() {
     case "$1" in
         '')
-            printf '%s\n' search available info install reinstall update list add remove replace refresh doctor upgrade-engine version completion help
+            printf '%s\n' search available info install reinstall update list add remove replace refresh doctor install-engine upgrade-engine version completion help
             command io available 2>/dev/null ;;
         install|reinstall|add|info) command io available 2>/dev/null ;;
         update)
@@ -874,6 +908,7 @@ _io_candidates() {
             esac ;;
         list) printf '%s\n' --installed ;;
         upgrade-engine) printf '%s\n' --check --yes -y ;;
+        install-engine) printf '%s\n' --yes -y ;;
         completion) printf '%s\n' bash zsh ;;
     esac
 }
@@ -948,8 +983,8 @@ case $command_name in
     replace)
         replace_casks "$@"
         exit $? ;;
-    upgrade-engine)
-        upgrade_engine "$@"
+    install-engine|upgrade-engine)
+        manage_engine "$@"
         exit $? ;;
     version|--version)
         IFS= read -r io_version < "$prefix/VERSION" || die "Cannot read the io version."
